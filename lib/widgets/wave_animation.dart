@@ -1,21 +1,36 @@
 import 'package:flutter/material.dart';
 import 'dart:math' as math;
 
+// Helper class for generating a mock waveform (replace with real data if needed)
+List<double> generateMockSamples({int count = 50}) {
+  final random = math.Random();
+  // Generate samples that look somewhat like audio data
+  return List<double>.generate(count, (i) {
+    // Basic sine curve with some randomness
+    final base = math.sin(i / count * 2 * math.pi) * 0.5 + 0.5;
+    final noise = random.nextDouble() * 0.5;
+    return (base * 0.8 + noise * 0.2) * 100; // Scale for better visibility
+  });
+}
+
 class WaveAnimation extends StatefulWidget {
   final double height;
-  final Color color1;
-  final Color color2;
+  final Color completeColor; // Color for the completed part
+  final Color incompleteColor; // Color for the uncompleted part
   final double speed;
-  final double progress; // Add progress parameter (0.0 to 1.0)
+  final double progress; // Progress (0.0 to 1.0)
+  final List<double> samples; // Waveform data
 
   const WaveAnimation({
     super.key,
     this.height = 60,
-    this.color1 = const Color(0xFF6C63FF),
-    this.color2 = const Color(0xFF9B95FF),
-    this.speed = 2.0,
+    this.completeColor = const Color(0xFF6C63FF), // Lighter color for progress
+    this.incompleteColor = const Color(0xFF555555), // Darker color for rest
+    this.speed = 2.0, // Used for potential pulsing/animation
     this.progress = 0.0,
-  });
+    // Using mock data for a standalone example. Replace this in a real app.
+    List<double>? samples,
+  }) : samples = samples ?? const [];
 
   @override
   State<WaveAnimation> createState() => _WaveAnimationState();
@@ -28,10 +43,11 @@ class _WaveAnimationState extends State<WaveAnimation>
   @override
   void initState() {
     super.initState();
+    // A simple controller for potential future pulsing animation on the bars
     _controller = AnimationController(
-      duration: Duration(milliseconds: (3000 / widget.speed).round()),
+      duration: Duration(milliseconds: (2000 / widget.speed).round()),
       vsync: this,
-    )..repeat();
+    )..repeat(reverse: true);
   }
 
   @override
@@ -42,17 +58,23 @@ class _WaveAnimationState extends State<WaveAnimation>
 
   @override
   Widget build(BuildContext context) {
+    // Generate mock samples if none provided
+    final samples = widget.samples.isEmpty ? generateMockSamples(count: 80) : widget.samples;
+    
     return SizedBox(
       height: widget.height,
       child: AnimatedBuilder(
         animation: _controller,
         builder: (context, child) {
           return CustomPaint(
-            painter: WavePainter(
-              animationValue: _controller.value,
-              color1: widget.color1,
-              color2: widget.color2,
+            painter: BarWaveformPainter(
+              samples: samples,
+              completeColor: widget.completeColor,
+              incompleteColor: widget.incompleteColor,
               progress: widget.progress,
+              animationValue: _controller.value,
+              barWidth: 3,
+              spacing: 2,
             ),
             size: Size(double.infinity, widget.height),
           );
@@ -62,63 +84,88 @@ class _WaveAnimationState extends State<WaveAnimation>
   }
 }
 
-class WavePainter extends CustomPainter {
-  final double animationValue;
-  final Color color1;
-  final Color color2;
+// The new painter based on bar-based structure
+class BarWaveformPainter extends CustomPainter {
+  final List<double> samples;
+  final Color completeColor;
+  final Color incompleteColor;
   final double progress;
+  final double animationValue; // For potential animation effects
+  final double barWidth;
+  final double spacing;
 
-  WavePainter({
-    required this.animationValue,
-    required this.color1,
-    required this.color2,
+  BarWaveformPainter({
+    required this.samples,
+    required this.completeColor,
+    required this.incompleteColor,
     required this.progress,
+    required this.animationValue,
+    this.barWidth = 3,
+    this.spacing = 2,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Calculate fill height based on progress (min 30%, max 100%)
-    final fillPercentage = 0.3 + (progress * 0.7);
-    
-    final paint1 = Paint()
-      ..color = color1.withOpacity(0.5)
+    if (samples.isEmpty) return;
+
+    final completePaint = Paint()
+      ..color = completeColor
       ..style = PaintingStyle.fill;
 
-    final paint2 = Paint()
-      ..color = color2.withOpacity(0.3)
+    final incompletePaint = Paint()
+      ..color = incompleteColor
       ..style = PaintingStyle.fill;
 
-    // Draw first wave (very thin)
-    _drawWave(canvas, size, paint1, animationValue, 0.4, 12, fillPercentage);
-    
-    // Draw second wave (offset and thin)
-    _drawWave(canvas, size, paint2, animationValue + 0.5, 0.5, 15, fillPercentage);
-  }
+    // 1. Normalize the samples
+    final maxAmplitude = samples.reduce((max, value) => value > max ? value : max);
+    final normalizedData = samples.map((s) => s / maxAmplitude).toList();
 
-  void _drawWave(Canvas canvas, Size size, Paint paint, double phase,
-      double amplitude, double frequency, double fillPercentage) {
-    final path = Path();
-    final baseHeight = size.height * fillPercentage;
-    
-    path.moveTo(0, size.height);
-    path.lineTo(0, baseHeight);
-    
-    for (double x = 0; x <= size.width; x++) {
-      final y = baseHeight +
-          math.sin((x / size.width * frequency + phase * 2 * math.pi)) *
-              amplitude;
-      path.lineTo(x, y);
+    // 2. Determine drawing parameters
+    final barCount = normalizedData.length;
+    final totalWidth = size.width;
+    final effectiveBarWidth = barWidth;
+    final effectiveSpacing = spacing;
+
+    // Calculate the index where the progress ends
+    final progressBarIndex = (barCount * progress).round();
+
+    var x = 0.0;
+    final centerY = size.height / 2;
+    // Max height for the bars (e.g., 90% of the total height)
+    final maxHeightFactor = 0.9; 
+
+    // 3. Draw the bars
+    for (var i = 0; i < barCount; i++) {
+      if (x + effectiveBarWidth > totalWidth) break;
+
+      // Use the normalized sample value
+      final amplitude = normalizedData[i];
+
+      // Calculate bar height. Add a slight pulsing effect with animationValue if desired.
+      // (1.0 + animationValue * 0.1) creates a small pulse (optional)
+      final barHeight = amplitude * size.height * maxHeightFactor; 
+
+      final rect = Rect.fromLTWH(
+        x,
+        centerY - barHeight / 2,
+        effectiveBarWidth,
+        barHeight,
+      );
+
+      // Select the paint color based on the progress
+      final paint = (i < progressBarIndex) ? completePaint : incompletePaint;
+
+      canvas.drawRect(rect, paint);
+      x += effectiveBarWidth + effectiveSpacing;
     }
-    
-    path.lineTo(size.width, size.height);
-    path.close();
-    
-    canvas.drawPath(path, paint);
   }
 
   @override
-  bool shouldRepaint(WavePainter oldDelegate) {
-    return oldDelegate.animationValue != animationValue ||
-           oldDelegate.progress != progress;
+  bool shouldRepaint(BarWaveformPainter oldDelegate) {
+    return oldDelegate.samples != samples ||
+        oldDelegate.completeColor != completeColor ||
+        oldDelegate.incompleteColor != incompleteColor ||
+        oldDelegate.progress != progress ||
+        oldDelegate.animationValue != animationValue;
   }
 }

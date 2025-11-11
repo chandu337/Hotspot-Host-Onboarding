@@ -7,6 +7,8 @@ class CustomTextField extends StatefulWidget {
   final ValueChanged<String> onChanged;
   final int maxLines;
   final String? initialValue;
+  final int? maxWords;
+  final int maxChars;
 
   const CustomTextField({
     super.key,
@@ -15,6 +17,8 @@ class CustomTextField extends StatefulWidget {
     required this.onChanged,
     this.maxLines = 4,
     this.initialValue,
+    this.maxWords,
+    this.maxChars = 600,
   });
 
   @override
@@ -47,17 +51,52 @@ class _CustomTextFieldState extends State<CustomTextField> {
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.of(context).size.width;
+    
+    // Calculate word count
+    final wordCount = _controller.text.trim().isEmpty 
+        ? 0 
+        : _controller.text.trim().split(RegExp(r'\s+')).length;
 
     return TextField(
       controller: _controller,
       style: const TextStyle(color: AppTheme.textWhite),
       maxLines: widget.maxLines,
-      maxLength: widget.maxLength,
+      maxLength: widget.maxChars,
       cursorColor: AppTheme.primaryBlue,
-      onChanged: widget.onChanged,
+      onChanged: (value) {
+        // Enforce character limit (600 chars)
+        if (value.length > widget.maxChars) {
+          _controller.text = value.substring(0, widget.maxChars);
+          _controller.selection = TextSelection.fromPosition(
+            TextPosition(offset: _controller.text.length),
+          );
+          return;
+        }
+
+        // Check word limit if specified
+        if (widget.maxWords != null) {
+          final words = value.trim().isEmpty 
+              ? 0 
+              : value.trim().split(RegExp(r'\s+')).length;
+          
+          if (words > widget.maxWords!) {
+            // Truncate to max words
+            final wordList = value.trim().split(RegExp(r'\s+'));
+            _controller.text = wordList.take(widget.maxWords!).join(' ');
+            _controller.selection = TextSelection.fromPosition(
+              TextPosition(offset: _controller.text.length),
+            );
+            return;
+          }
+        }
+        widget.onChanged(value);
+      },
       decoration: InputDecoration(
         hintText: widget.hint,
         hintStyle: const TextStyle(color: AppTheme.textGrey),
+        counterText: widget.maxWords != null 
+            ? '$wordCount/${widget.maxWords} words'
+            : '${_controller.text.length}/${widget.maxChars} characters',
         counterStyle: const TextStyle(color: AppTheme.textGrey),
         filled: true,
         fillColor: const Color(0xFF1A1A1A),

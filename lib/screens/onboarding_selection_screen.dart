@@ -2,13 +2,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hotspot_host_onboarding/widgets/custom_textfields.dart';
-import 'package:hotspot_host_onboarding/widgets/wave_animation.dart';
+import 'package:hotspot_host_onboarding/widgets/top_wave_progress.dart';
+import 'package:hotspot_host_onboarding/widgets/background_image.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:video_player/video_player.dart';
 import 'package:camera/camera.dart';
 import '../core/theme/app_theme.dart';
 import '../providers/onboarding_providers.dart';
-import '../widgets/record_buttons.dart';
 import '../widgets/audio_recorder_widget.dart';
 import '../widgets/video_recorder_widget.dart';
 import '../widgets/audio_player_card.dart';
@@ -35,20 +35,13 @@ class OnboardingQuestionScreen extends ConsumerStatefulWidget {
 }
 
 class _OnboardingQuestionScreenState
-    extends ConsumerState<OnboardingQuestionScreen> {
+    extends ConsumerState<OnboardingQuestionScreen>
+    with TickerProviderStateMixin {
   // Constants
   static const List<OnboardingQuestion> _questions = [
     OnboardingQuestion(
       title: "Why do you want to host with us?",
       subtitle: "Tell us about your intent and what motivates you to create experiences.",
-    ),
-    OnboardingQuestion(
-      title: "Who do you want to host with us?",
-      subtitle: "Describe your ideal guests and the community you want to build.",
-    ),
-    OnboardingQuestion(
-      title: "What do you want to host with us?",
-      subtitle: "Share details about the experiences you'd like to create.",
     ),
   ];
 
@@ -66,48 +59,52 @@ class _OnboardingQuestionScreenState
   bool _isPlayingVideo = false;
   String? _currentRecordingPath;
 
+  // Animation controller for button width
+  late AnimationController _buttonWidthController;
+  late Animation<double> _buttonWidthAnimation;
+
   @override
   void initState() {
     super.initState();
-    // Don't initialize recording service here - do it on demand
+    _setupAudioPlayerListeners();
+    _initializeButtonAnimation();
+  }
+
+  void _initializeButtonAnimation() {
+    _buttonWidthController = AnimationController(
+      duration: const Duration(milliseconds: 600),
+      vsync: this,
+    );
     
-    // Listen to audio player state - this is CRITICAL for UI updates
+    _buttonWidthAnimation = Tween<double>(begin: 0, end: 1).animate(
+      CurvedAnimation(parent: _buttonWidthController, curve: Curves.easeInOutCubic),
+    );
+  }
+
+  void _setupAudioPlayerListeners() {
+    // Listen to audio player state changes
     _player.playerStateStream.listen((state) {
-      print("🎵 [STATE] Player state changed: playing=${state.playing}, processingState=${state.processingState}");
-      
       if (mounted) {
         setState(() {
           _isPlayingAudio = state.playing;
           
-          // When playback completes, also reset the state
+          // Reset state when playback completes
           if (state.processingState == ProcessingState.completed && state.playing == false) {
-            print("🎵 [STATE] Playback completed, resetting UI");
             _isPlayingAudio = false;
           }
-          
-          print("🎵 [STATE] Updated _isPlayingAudio to: $_isPlayingAudio");
         });
       }
     });
     
-    // Also listen to position changes to detect when playback ends
+    // Listen to position changes to detect playback completion
     _player.positionStream.listen((position) {
       final duration = _player.duration;
-      if (duration != null && position >= duration) {
-        print("🎵 [POSITION] Playback reached end: position=$position, duration=$duration");
-        if (mounted && _isPlayingAudio) {
-          print("🎵 [POSITION] Stopping playback and resetting to beginning");
-          // Stop playback immediately
-          _player.pause();
-          // Rewind to beginning for next play
-          _player.seek(Duration.zero);
-          
-          if (mounted) {
-            setState(() {
-              _isPlayingAudio = false;
-              print("🎵 [POSITION] Reset playing state at completion");
-            });
-          }
+      if (duration != null && position >= duration && mounted && _isPlayingAudio) {
+        _player.pause();
+        _player.seek(Duration.zero);
+        
+        if (mounted) {
+          setState(() => _isPlayingAudio = false);
         }
       }
     });
@@ -119,6 +116,7 @@ class _OnboardingQuestionScreenState
     _player.dispose();
     _videoController?.dispose();
     _cameraController?.dispose();
+    _buttonWidthController.dispose();
     super.dispose();
   }
 
@@ -126,70 +124,44 @@ class _OnboardingQuestionScreenState
   
   Future<void> _startAudioRecording() async {
     try {
-      print("🎤 START AUDIO: Tapped audio record button");
       _recordingService ??= RecordingService();
 
-      // Show the recording UI immediately so the user gets feedback
       if (mounted && !_isRecording) {
-        print("🎤 START AUDIO: Setting _isRecording to true");
         setState(() => _isRecording = true);
       }
 
-      // Kick off recording; if it fails we'll revert the UI and show error
       _currentRecordingPath = await _recordingService!.startAudioRecording();
-      print("🎤 START AUDIO: Recording path: $_currentRecordingPath");
 
       if (_currentRecordingPath == null) {
-        print("🎤 START AUDIO: Path is null, reverting state");
         if (mounted) setState(() => _isRecording = false);
         _showError("Microphone permission is required to record audio");
-      } else {
-        print("🎤 START AUDIO: Successfully recording! _isRecording=$_isRecording");
       }
     } catch (e) {
-      print("🎤 START AUDIO ERROR: $e");
       if (mounted) setState(() => _isRecording = false);
       _showError("Error starting recording: $e");
     }
   }
 
   Future<void> _stopAudioRecording() async {
-    if (_recordingService == null) {
-      print("🎙️ [STOP] ERROR: Recording service is null");
-      return;
-    }
+    if (_recordingService == null) return;
     
     try {
-      print("🎙️ [STOP] Stopping audio recording...");
-      print("🎙️ [STOP] Current recording path: $_currentRecordingPath");
-      
-      // Stop the recording
       final path = await _recordingService!.stopAudioRecording();
-      print("🎙️ [STOP] Stopped audio recording, returned path: $path");
-      
-      // Use the path from the recording service OR the stored current path
       final finalPath = path ?? _currentRecordingPath;
-      print("🎙️ [STOP] Final path to save: $finalPath");
       
+      // Update provider first
       if (finalPath != null && finalPath.isNotEmpty) {
-        print("🎙️ [STOP] Path is valid, updating provider...");
-        // Update provider FIRST before setState to ensure watcher sees it
         ref.read(recordedAudioProvider.notifier).state = finalPath;
-        print("🎙️ [STOP] Provider updated with path: $finalPath");
-      } else {
-        print("🎙️ [STOP] ERROR: Path is null or empty!");
       }
       
-      // NOW update UI state to hide recorder
+      // Update UI state once
       if (mounted) {
         setState(() {
           _isRecording = false;
           _currentRecordingPath = null;
         });
-        print("🎙️ [STOP] UI state updated, _isRecording=false");
       }
     } catch (e) {
-      print("🎙️ [STOP] ERROR: $e");
       if (mounted) {
         setState(() {
           _isRecording = false;
@@ -200,56 +172,27 @@ class _OnboardingQuestionScreenState
     }
   }
 
-  Future<void> _cancelRecording() async {
-    if (_recordingService == null) return;
-    
-    await _recordingService!.cancelAudioRecording(_currentRecordingPath);
-    setState(() {
-      _isRecording = false;
-      _currentRecordingPath = null;
-    });
-  }
-
   Future<void> _deleteAudio() async {
     try {
-      print("🗑️ [DELETE] Attempting to delete audio");
-      
       final audioPath = ref.read(recordedAudioProvider);
-      print("🗑️ [DELETE] Audio path: $audioPath");
-      
       if (audioPath == null) {
-        print("🗑️ [DELETE] No audio path, returning");
         _showError("No audio to delete");
         return;
       }
       
-      // Stop playback if currently playing
+      // Stop playback if active
       if (_isPlayingAudio) {
-        print("🗑️ [DELETE] Audio is playing, stopping playback");
         await _player.pause();
         await _player.seek(Duration.zero);
-        if (mounted) {
-          setState(() => _isPlayingAudio = false);
-        }
+        if (mounted) setState(() => _isPlayingAudio = false);
       }
       
       // Delete the file
-      if (_recordingService != null) {
-        print("🗑️ [DELETE] Deleting file from recording service");
-        await _recordingService!.deleteFile(audioPath);
-        print("🗑️ [DELETE] File deleted successfully");
-      }
-      
-      // Update provider to remove audio reference
-      print("🗑️ [DELETE] Updating provider to clear audio");
+      await _recordingService?.deleteFile(audioPath);
       ref.read(recordedAudioProvider.notifier).state = null;
       
-      print("🗑️ [DELETE] Audio deletion complete");
-      if (mounted) {
-        setState(() {}); // Rebuild to show updated UI
-      }
+      if (mounted) setState(() {});
     } catch (e) {
-      print("🗑️ [DELETE] ERROR: $e");
       _showError("Error deleting audio: $e");
     }
   }
@@ -257,56 +200,25 @@ class _OnboardingQuestionScreenState
   Future<void> _playAudio() async {
     try {
       final path = ref.read(recordedAudioProvider);
-      print("🎵 [PLAY] Audio path from provider: $path");
-      print("🎵 [PLAY] Current playing state: $_isPlayingAudio");
-      
       if (path == null) {
-        print("🎵 [PLAY] ERROR: No audio path in provider");
         _showError("No audio recorded");
         return;
       }
       
       final file = File(path);
       if (!file.existsSync()) {
-        print("🎵 [PLAY] ERROR: Audio file does not exist at: $path");
         _showError("Audio file not found");
         return;
       }
       
-      print("🎵 [PLAY] File exists, size: ${await file.length()} bytes");
-      
       if (_isPlayingAudio) {
-        print("🎵 [PLAY] Currently playing, pausing...");
         await _player.pause();
-        print("🎵 [PLAY] Paused successfully");
       } else {
-        print("🎵 [PLAY] Not playing, starting playback from file: $path");
-        try {
-          // Ensure looping is disabled
-          await _player.setLoopMode(LoopMode.off);
-          
-          // Set file path first
-          await _player.setFilePath(path);
-          print("🎵 [PLAY] File path set successfully");
-          
-          // Start playback
-          await _player.play();
-          print("🎵 [PLAY] Play command sent successfully");
-          
-          // The listener will update the state automatically
-          // But add a small delay to ensure the state is updated before checking
-          await Future.delayed(const Duration(milliseconds: 50));
-        } catch (e) {
-          print("🎵 [PLAY] ERROR during playback setup: $e");
-          // Revert state if playback failed
-          if (mounted) {
-            setState(() => _isPlayingAudio = false);
-          }
-          rethrow;
-        }
+        await _player.setLoopMode(LoopMode.off);
+        await _player.setFilePath(path);
+        await _player.play();
       }
     } catch (e) {
-      print("🎵 [PLAY] ERROR: $e");
       _showError("Error playing audio: $e");
     }
   }
@@ -332,72 +244,62 @@ class _OnboardingQuestionScreenState
     if (_cameraController == null || !_cameraController!.value.isRecordingVideo) return;
     
     try {
+      // First, stop recording
       final path = await _recordingService!.stopVideoRecording(_cameraController!);
+      
+      // Update UI state BEFORE disposing controller
+      if (mounted) {
+        setState(() => _isRecordingVideo = false);
+      }
+      
+      // Then dispose controller after state update
+      await Future.delayed(const Duration(milliseconds: 100));
       await _cameraController!.dispose();
       _cameraController = null;
 
       if (path != null && path.isNotEmpty) {
-        ref.read(recordedVideoProvider.notifier).state = path;
-      }
-      
-      if (mounted) {
-        setState(() => _isRecordingVideo = false);
+        // Verify file exists before saving
+        if (File(path).existsSync()) {
+          ref.read(recordedVideoProvider.notifier).state = path;
+        } else {
+          _showError("Video file not saved properly");
+        }
       }
     } catch (e) {
       _showError("Error stopping video recording: $e");
-      await _cameraController?.dispose();
-      _cameraController = null;
       
       if (mounted) {
         setState(() => _isRecordingVideo = false);
       }
+      
+      await Future.delayed(const Duration(milliseconds: 100));
+      await _cameraController?.dispose();
+      _cameraController = null;
     }
   }
 
   Future<void> _deleteVideo() async {
     try {
-      print("🗑️ [DELETE VIDEO] Attempting to delete video");
-      
       final videoPath = ref.read(recordedVideoProvider);
-      print("🗑️ [DELETE VIDEO] Video path: $videoPath");
-      
       if (videoPath == null) {
-        print("🗑️ [DELETE VIDEO] No video path, returning");
         _showError("No video to delete");
         return;
       }
       
-      // Stop playback if currently playing
+      // Stop playback if active
       if (_isPlayingVideo) {
-        print("🗑️ [DELETE VIDEO] Video is playing, stopping playback");
         await _videoController?.pause();
-        if (mounted) {
-          setState(() => _isPlayingVideo = false);
-        }
+        if (mounted) setState(() => _isPlayingVideo = false);
       }
       
-      // Dispose controller
-      print("🗑️ [DELETE VIDEO] Disposing video controller");
+      // Dispose and delete
       await _videoController?.dispose();
       _videoController = null;
-      
-      // Delete the file
-      if (_recordingService != null) {
-        print("🗑️ [DELETE VIDEO] Deleting file from recording service");
-        await _recordingService!.deleteFile(videoPath);
-        print("🗑️ [DELETE VIDEO] File deleted successfully");
-      }
-      
-      // Update provider to remove video reference
-      print("🗑️ [DELETE VIDEO] Updating provider to clear video");
+      await _recordingService?.deleteFile(videoPath);
       ref.read(recordedVideoProvider.notifier).state = null;
       
-      print("🗑️ [DELETE VIDEO] Video deletion complete");
-      if (mounted) {
-        setState(() {}); // Rebuild to show updated UI
-      }
+      if (mounted) setState(() {});
     } catch (e) {
-      print("🗑️ [DELETE VIDEO] ERROR: $e");
       _showError("Error deleting video: $e");
     }
   }
@@ -418,14 +320,23 @@ class _OnboardingQuestionScreenState
         return;
       }
 
-      // Initialize video controller
-      _videoController = VideoPlayerController.file(File(videoPath));
-      await _videoController!.initialize();
-      await _videoController!.play();
-      setState(() => _isPlayingVideo = true);
-      
-      // Listen for completion
-      _videoController!.addListener(_videoPlayerListener);
+      // Initialize video controller with error handling
+      try {
+        _videoController = VideoPlayerController.file(File(videoPath));
+        await _videoController!.initialize();
+        
+        if (mounted) {
+          await _videoController!.play();
+          setState(() => _isPlayingVideo = true);
+          
+          // Listen for completion
+          _videoController!.addListener(_videoPlayerListener);
+        }
+      } catch (initError) {
+        _showError("Error initializing video: $initError");
+        await _videoController?.dispose();
+        _videoController = null;
+      }
     } catch (e) {
       _showError("Error playing video: $e");
     }
@@ -445,6 +356,36 @@ class _OnboardingQuestionScreenState
   }
 
   // ============ Utility Methods ============
+  
+  PreferredSizeWidget _buildAppBar() {
+    final progress = ref.watch(unifiedProgressProvider);
+    return AppBar(
+      toolbarHeight: 180,
+      backgroundColor: const Color(0xFF1A1A1A),
+      elevation: 0,
+      automaticallyImplyLeading: false,
+      flexibleSpace: Padding(
+        padding: const EdgeInsets.only(top: 50, left: 16, right: 16, bottom: 20),
+        child: Row(
+          children: [
+            GestureDetector(
+              onTap: () => Navigator.pop(context),
+              child: const Icon(Icons.arrow_back, color: Colors.white, size: 24),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: TopWaveProgress(progress: progress),
+            ),
+            const SizedBox(width: 12),
+            GestureDetector(
+              onTap: () => Navigator.pop(context),
+              child: const Icon(Icons.close, color: Colors.white, size: 24),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
   
   void _showError(String message) {
     if (!mounted) return;
@@ -469,86 +410,93 @@ class _OnboardingQuestionScreenState
     final hasMedia = audio != null || video != null;
     final currentAnswer = answers.length > _currentIndex ? answers[_currentIndex] : "";
     final hasAnswer = currentAnswer.trim().isNotEmpty;
-    final width = MediaQuery.of(context).size.width;
     final currentQuestion = _questions[_currentIndex];
 
     return Scaffold(
       backgroundColor: AppTheme.darkBackground,
       appBar: _buildAppBar(),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildQuestionHeader(currentQuestion),
-                    const SizedBox(height: 28),
-                    _buildAnswerTextField(currentAnswer, answers),
-                    const SizedBox(height: 24),
-                    _buildRecordingSection(hasMedia, width, audio, video),
-                    // Add spacing for the bottom if there's media
-                    if (hasMedia)
-                      const SizedBox(height: 20),
-                  ],
+      body: BackgroundImage(
+        child: SafeArea(
+          child: Column(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 60),
+                      _buildQuestionHeader(currentQuestion),
+                      const SizedBox(height: 28),
+                      _buildAnswerTextField(currentAnswer, answers),
+                      const SizedBox(height: 24),
+                      // Show audio recorder while recording
+                      if (_isRecording && _recordingService != null)
+                        Container(
+                          margin: const EdgeInsets.symmetric(vertical: 12),
+                          child: AudioRecorderWidget(
+                            recorderController: _recordingService!.waveformController,
+                            onStop: _stopAudioRecording,
+                            onCancel: _stopAudioRecording,
+                          ),
+                        ),
+                      // Show video recorder while recording
+                      if (_isRecordingVideo && _cameraController != null)
+                        Container(
+                          margin: const EdgeInsets.symmetric(vertical: 12),
+                          child: VideoRecorderWidget(
+                            cameraController: _cameraController!,
+                            isRecording: _isRecordingVideo,
+                            onStop: _stopVideoRecording,
+                            width: MediaQuery.of(context).size.width - 40,
+                          ),
+                        ),
+                      // Show media players if they exist
+                      if (audio != null && !_isRecording)
+                        Container(
+                          margin: const EdgeInsets.symmetric(vertical: 12),
+                          child: AudioPlayerCard(
+                            isPlaying: _isPlayingAudio,
+                            onPlayPause: _playAudio,
+                            onDelete: _deleteAudio,
+                            audioPlayer: _player,
+                          ),
+                        ),
+                      if (audio != null && video != null)
+                        const SizedBox(height: 12),
+                      if (video != null && !_isRecordingVideo)
+                        Container(
+                          margin: const EdgeInsets.symmetric(vertical: 12),
+                          child: VideoPlayerCard(
+                            videoController: _videoController,
+                            isPlaying: _isPlayingVideo,
+                            onPlayPause: _playVideo,
+                            onDelete: _deleteVideo,
+                          ),
+                        ),
+                      if (audio != null || video != null)
+                        const SizedBox(height: 20),
+                    ],
+                  ),
                 ),
               ),
-            ),
-            // Navigation section at the bottom
-            Container(
-              decoration: BoxDecoration(
-                color: AppTheme.darkBackground,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.2),
-                    blurRadius: 10,
-                    offset: const Offset(0, -2),
-                  ),
-                ],
+              // Bottom section with audio, video, and next buttons in a row
+              Container(
+                decoration: BoxDecoration(
+                  color: AppTheme.darkBackground,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.2),
+                      blurRadius: 10,
+                      offset: const Offset(0, -2),
+                    ),
+                  ],
+                ),
+                padding: const EdgeInsets.all(20),
+                child: _buildBottomActionRow(hasMedia, audio, video, hasAnswer),
               ),
-              padding: const EdgeInsets.all(20),
-              child: _buildNavigationButton(hasAnswer),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  PreferredSizeWidget _buildAppBar() {
-    // Calculate progress based on answered questions
-    final answers = ref.watch(onboardingAnswersProvider);
-    int answeredCount = 0;
-    for (int i = 0; i <= _currentIndex && i < answers.length; i++) {
-      if (answers[i].trim().isNotEmpty) {
-        answeredCount++;
-      }
-    }
-    final progress = answeredCount / _questions.length;
-    
-    return AppBar(
-      backgroundColor: AppTheme.darkBackground,
-      elevation: 0,
-      leading: IconButton(
-        icon: const Icon(Icons.arrow_back, color: Colors.white),
-        onPressed: () => Navigator.pop(context),
-      ),
-      actions: [
-        IconButton(
-          icon: const Icon(Icons.close, color: Colors.white),
-          onPressed: () => Navigator.pop(context),
-        ),
-      ],
-      bottom: PreferredSize(
-        preferredSize: const Size.fromHeight(30),
-        child: WaveAnimation(
-          height: 30,
-          color1: const Color(0xFF6C63FF),
-          color2: const Color(0xFF9B95FF),
-          speed: 1.5,
-          progress: progress,
+            ],
+          ),
         ),
       ),
     );
@@ -595,8 +543,9 @@ class _OnboardingQuestionScreenState
   Widget _buildAnswerTextField(String currentAnswer, List<String> answers) {
     return CustomTextField(
       hint: "Type your answer...",
-      maxLength: 600,
-      maxLines: 6,
+      maxLength: 3000,
+      maxLines: 9,
+      maxChars: 600,
       initialValue: currentAnswer,
       onChanged: (val) => _updateAnswer(val, answers),
     );
@@ -604,136 +553,129 @@ class _OnboardingQuestionScreenState
 
   void _updateAnswer(String value, List<String> answers) {
     final updated = List<String>.from(answers);
-    if (updated.length <= _currentIndex) {
-      while (updated.length < _currentIndex) {
-        updated.add("");
-      }
-      updated.add(value);
-    } else {
-      updated[_currentIndex] = value;
+    
+    // Expand list if needed
+    while (updated.length <= _currentIndex) {
+      updated.add("");
     }
+    
+    // Update the answer at current index
+    updated[_currentIndex] = value;
     ref.read(onboardingAnswersProvider.notifier).state = updated;
   }
 
-  Widget _buildRecordingSection(bool hasMedia, double width, String? audio, String? video) {
-    print("🎤 BUILD RECORDING SECTION: _isRecording=$_isRecording, hasMedia=$hasMedia, _recordingService=${_recordingService != null}");
-    
-    // Show audio recorder with waveform
-    if (_isRecording && _recordingService != null) {
-      print("🎤 SHOWING AUDIO RECORDER WIDGET");
-      return Container(
-        margin: const EdgeInsets.symmetric(vertical: 16),
-        child: AudioRecorderWidget(
-          recorderController: _recordingService!.waveformController,
-          onStop: _stopAudioRecording,
-          onCancel: _cancelRecording,
-        ),
-      );
-    }
-    
-    // Show video recorder
-    if (_isRecordingVideo && _cameraController != null) {
-      print("🎤 SHOWING VIDEO RECORDER WIDGET");
-      return VideoRecorderWidget(
-        cameraController: _cameraController!,
-        isRecording: _isRecordingVideo,
-        onStop: _stopVideoRecording,
-        width: width,
-      );
-    }
-    
-    // Show record buttons if no media is recorded
-    if (!hasMedia) {
-      print("🎤 SHOWING RECORD BUTTONS - hasAudio: ${audio != null}, hasVideo: ${video != null}");
-      return Container(
-        color: Colors.transparent,
-        padding: const EdgeInsets.symmetric(vertical: 24),
-        width: double.maxFinite,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            RecordButtons(
-              hasAudio: audio != null,
-              hasVideo: video != null,
-              onAudioTap: _startAudioRecording,
-              onVideoTap: _startVideoRecording,
-            ),
-          ],
-        ),
-      );
-    }
+  bool _isLastQuestion() => _currentIndex >= _questions.length - 1;
+  
+  String _getNavigationButtonLabel() => _isLastQuestion() ? "Finish" : "Next";
+  
+  IconData _getNavigationButtonIcon() => 
+      _isLastQuestion() ? Icons.check_rounded : Icons.arrow_forward_rounded;
 
-    // Show recorded audio/video players with delete options - normal vertical layout
-    print("🎤 SHOWING RECORDED MEDIA PLAYERS");
-    return Column(
-      mainAxisSize: MainAxisSize.min,
+  Widget _buildBottomActionRow(bool hasMedia, String? audio, String? video, bool hasAnswer) {
+    final showRecordButtons = audio == null || video == null;
+    
+    // Animate button width when record buttons disappear
+    if (!showRecordButtons && _buttonWidthController.status != AnimationStatus.completed) {
+      _buttonWidthController.forward();
+    } else if (showRecordButtons && _buttonWidthController.status == AnimationStatus.completed) {
+      _buttonWidthController.reverse();
+    }
+    
+    return Row(
       children: [
-        if (audio != null)
+        // Audio Record Button - Conditional visibility
+        if (audio == null)
           Container(
-            margin: const EdgeInsets.symmetric(vertical: 12),
-            child: AudioPlayerCard(
-              isPlaying: _isPlayingAudio,
-              onPlayPause: _playAudio,
-              onDelete: _deleteAudio,
-              audioPlayer: _player,
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: Colors.grey[800],
+              border: Border.all(color: Colors.grey[700]!, width: 2),
             ),
-          ),
-        if (audio != null && video != null)
-          const SizedBox(height: 12),
-        if (video != null)
-          Container(
-            margin: const EdgeInsets.symmetric(vertical: 12),
-            child: VideoPlayerCard(
-              videoController: _videoController,
-              isPlaying: _isPlayingVideo,
-              onPlayPause: _playVideo,
-              onDelete: _deleteVideo,
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildNavigationButton(bool hasAnswer) {
-    return SafeArea(
-      top: false,
-      child: SizedBox(
-        width: double.infinity,
-        child: ElevatedButton(
-          onPressed: hasAnswer ? _handleNext : null,
-          style: ElevatedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: 18),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-            backgroundColor: AppTheme.primaryBlue,
-            disabledBackgroundColor: Colors.grey.shade800,
-            elevation: 0,
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(
-                _currentIndex < _questions.length - 1 ? "Next" : "Finish",
-                style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 16,
-                  color: hasAnswer ? Colors.white : Colors.grey,
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _isRecording ? _stopAudioRecording : _startAudioRecording,
+                customBorder: const CircleBorder(),
+                child: Icon(
+                  _isRecording ? Icons.stop_circle : Icons.mic_none,
+                  color: _isRecording ? Colors.red : Colors.white,
+                  size: 24,
                 ),
               ),
-              const SizedBox(width: 8),
-              Icon(
-                _currentIndex < _questions.length - 1
-                    ? Icons.arrow_forward_rounded
-                    : Icons.check_rounded,
-                size: 20,
-                color: hasAnswer ? Colors.white : Colors.grey,
+            ),
+          ),
+        if (audio == null)
+          const SizedBox(width: 12),
+        
+        // Video Record Button - Conditional visibility
+        if (video == null)
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: Colors.grey[800],
+              border: Border.all(color: Colors.grey[700]!, width: 2),
+            ),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: _isRecordingVideo ? _stopVideoRecording : _startVideoRecording,
+                customBorder: const CircleBorder(),
+                child: Icon(
+                  _isRecordingVideo ? Icons.stop_circle : Icons.videocam_outlined,
+                  color: _isRecordingVideo ? Colors.red : Colors.white,
+                  size: 24,
+                ),
               ),
-            ],
+            ),
+          ),
+        if (video == null)
+          const SizedBox(width: 12),
+        
+        // Next/Finish Button - Animated expansion
+        Expanded(
+          child: ScaleTransition(
+            scale: Tween<double>(
+              begin: showRecordButtons ? 1.0 : 1.0,
+              end: showRecordButtons ? 1.0 : 1.0,
+            ).animate(_buttonWidthAnimation),
+            child: ElevatedButton(
+              onPressed: hasAnswer ? _handleNext : null,
+              style: ElevatedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                backgroundColor: AppTheme.primaryBlue,
+                disabledBackgroundColor: Colors.grey.shade800,
+                elevation: 0,
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    _getNavigationButtonLabel(),
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 16,
+                      color: hasAnswer ? Colors.white : Colors.grey,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Icon(
+                    _getNavigationButtonIcon(),
+                    size: 20,
+                    color: hasAnswer ? Colors.white : Colors.grey,
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
-      ),
+      ],
     );
   }
 
@@ -777,9 +719,7 @@ class _OnboardingQuestionScreenState
     );
     
     Future.delayed(const Duration(seconds: 2), () {
-      if (mounted) {
-        Navigator.popUntil(context, (route) => route.isFirst);
-      }
+      if (mounted) Navigator.popUntil(context, (route) => route.isFirst);
     });
   }
 }

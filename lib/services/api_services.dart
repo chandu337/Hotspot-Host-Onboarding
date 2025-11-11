@@ -22,7 +22,7 @@ class ApiService {
       
       return experiences;
     } catch (e) {
-      print("Error fetching experiences: $e");
+      ("Error fetching experiences: $e");
       
       // Return mock data for testing
       return [

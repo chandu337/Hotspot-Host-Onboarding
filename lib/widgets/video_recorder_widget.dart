@@ -53,7 +53,18 @@ class _VideoRecorderWidgetState extends State<VideoRecorderWidget>
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.isRecording || !widget.cameraController.value.isInitialized) {
+    // Check if camera controller is initialized and not recording
+    // Return early if not recording to prevent showing disposed controller
+    if (!widget.isRecording) {
+      return const SizedBox.shrink();
+    }
+    
+    // Additional safety check for controller state
+    try {
+      if (!widget.cameraController.value.isInitialized) {
+        return const SizedBox.shrink();
+      }
+    } catch (_) {
       return const SizedBox.shrink();
     }
 
@@ -150,7 +161,18 @@ class _VideoRecorderWidgetState extends State<VideoRecorderWidget>
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      CameraPreview(widget.cameraController),
+                      // Safely show camera preview only if controller is initialized
+                      if (widget.cameraController.value.isInitialized)
+                        CameraPreview(widget.cameraController)
+                      else
+                        Container(
+                          color: Colors.black,
+                          child: const Center(
+                            child: CircularProgressIndicator(
+                              color: Colors.red,
+                            ),
+                          ),
+                        ),
                       // Recording indicator in corner
                       Positioned(
                         top: 16,
